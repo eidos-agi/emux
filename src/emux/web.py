@@ -59,6 +59,8 @@ _SAMPLE_WINDOW = 60
 _CACHE_TTL = 5.0
 
 _LOCALHOSTS = {"127.0.0.1", "localhost", "::1", ""}
+# Anything that looks like a credential in a URL or header, for log redaction.
+_TOKEN_IN_URL = re.compile(r"([?&](?:token|access_token|key)=)[^\s&]+", re.I)
 
 # Spinner / progress glyphs that animate without representing real work:
 # braille (Claude Code's thinking spinner), block/quadrant spinners, and a
@@ -4535,9 +4537,24 @@ class EmuxWebHandler(BaseHTTPRequestHandler):
             host=_session_host(session),   # steer a remote worker over ssh
         ))
 
-    def log_message(self, format: str, *args: Any) -> None:
-        # Quiet by default; the poll traffic would otherwise flood the terminal.
-        pass
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 (http.server API)
+        """Quiet by default; the poll traffic would otherwise flood the terminal.
+
+        The silence is also load-bearing for security, which is why this is not
+        just `pass`: http.server's default would write the full request line,
+        and the one-time handover URL carries the fleet-wide key as
+        `GET /?token=SECRET`. emux pipes panes into durable stream logs under
+        ~/.local/state/emux/logs, so an unredacted access log would put that key
+        on disk in plain text permanently. If you turn logging on to debug
+        (EMUX_WEB_ACCESS_LOG=1), it stays redacted.
+        """
+        if not os.environ.get("EMUX_WEB_ACCESS_LOG"):
+            return
+        try:
+            safe = tuple(_TOKEN_IN_URL.sub(r"\1REDACTED", str(a)) for a in args)
+        except Exception:  # noqa: BLE001 — logging must never break a request
+            safe = args
+        super().log_message(format, *safe)
 
 
 def launchd_plist(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
@@ -4671,6 +4688,10 @@ def run_web(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, open_browser: bo
               f"    {url}/?token={EmuxWebHandler.auth_token}\n"
               f"  The token moves into an HttpOnly cookie and drops out of the URL.\n"
               f"  Token file: {_webauth.TOKEN_PATH} (delete it to rotate).\n"
+              f"  WARNING: the line above contains the fleet-wide key. It is in this\n"
+              f"  terminal's scrollback, and on disk if this pane is being logged\n"
+              f"  (emux pipes panes to ~/.local/state/emux/logs). Rotate after sharing\n"
+              f"  a screen. Request logs redact it; this one line cannot.\n"
               f"  NOTE: one shared token cannot tell two people apart. Where\n"
               f"  `tailscale whois` can name the caller, the audit trail uses that.",
               file=sys.stderr)

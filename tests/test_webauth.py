@@ -193,6 +193,59 @@ def test_wrong_token_in_url_does_not_set_a_cookie(server):
     assert "Set-Cookie" not in headers
 
 
+def test_the_access_log_never_records_the_token(monkeypatch):
+    """http.server logs every request line to stderr, and emux pipes panes into
+    durable stream logs — so an unredacted `GET /?token=SECRET` would write the
+    fleet-wide key to disk in plain text. The one-time handover URL is useless
+    if using it publishes the secret."""
+    captured = []
+
+    class Probe(web.EmuxWebHandler):
+        def __init__(self):  # bypass the socket machinery; we only want logging
+            pass
+
+        def log_date_time_string(self):
+            return ""
+
+        def address_string(self):
+            return "1.2.3.4"
+
+    monkeypatch.setenv("EMUX_WEB_ACCESS_LOG", "1")  # worst case: logging ON
+    probe = Probe()
+    import sys as _sys
+
+    real = _sys.stderr
+    try:
+        class Sink:
+            def write(self, s):
+                captured.append(s)
+
+            def flush(self):
+                pass
+
+        _sys.stderr = Sink()
+        probe.log_message('"%s" %s', "GET /?token=SUPERSECRET HTTP/1.1", "303")
+    finally:
+        _sys.stderr = real
+
+    out = "".join(captured)
+    assert "SUPERSECRET" not in out, "the fleet key was written to the access log"
+    assert "REDACTED" in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GET /?token=abc123 HTTP/1.1",
+        "GET /?foo=1&token=abc123 HTTP/1.1",
+        "GET /?TOKEN=abc123 HTTP/1.1",
+        "GET /?access_token=abc123 HTTP/1.1",
+    ],
+)
+def test_redaction_covers_the_shapes_a_credential_arrives_in(line):
+    assert "abc123" not in web._TOKEN_IN_URL.sub(r"\1REDACTED", line)
+
+
 def test_healthz_stays_open_for_monitoring(server):
     """Deliberate: leaks nothing, and launchd must be able to probe liveness
     without holding a fleet-wide credential."""
