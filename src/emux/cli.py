@@ -44,6 +44,7 @@ from .server import (
     _live_sessions,
     _load_registry,
     _read_log,
+    _registry_lock,
     _resolve_tmux,
     _run_tmux,
     _save_registry,
@@ -94,14 +95,15 @@ def _interactive_register(default_name: str | None = None) -> tuple[str, str] | 
 
     import time
 
-    registry = _load_registry()
-    registry[name] = {
-        "session": session,
-        "description": description,
-        "tags": tags,
-        "registered_at": int(time.time()),
-    }
-    _save_registry(registry)
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        registry[name] = {
+            "session": session,
+            "description": description,
+            "tags": tags,
+            "registered_at": int(time.time()),
+        }
+        _save_registry(registry)
     print(f"\n  registered '{name}' → {session}.")
     return name, session
 
@@ -401,8 +403,14 @@ def cmd_picker() -> int:
     if action == "new_mission":
         return cmd_new_mission()
     if action == "unregister":
-        registry = _load_registry()
-        if result["name"] in registry:
+        with _registry_lock():
+            registry = _load_registry(strict=True)
+            if result["name"] not in registry:
+                # Pre-existing latent bug: the print below sat OUTSIDE this
+                # guard and referenced `removed`, so unregistering an unknown
+                # name raised NameError instead of saying so.
+                print(f"\n  '{result['name']}' was not registered.")
+                return 0
             removed = registry.pop(result["name"])
             _save_registry(registry)
             print(f"\n  unregistered '{result['name']}' (was → {removed['session']}).")
@@ -697,7 +705,6 @@ def cmd_register(args: argparse.Namespace) -> int:
     """Non-interactive register command for scripting."""
     import time
 
-    registry = _load_registry()
     entry = {
         "session": args.session,
         "description": args.description,
@@ -723,12 +730,16 @@ def cmd_register(args: argparse.Namespace) -> int:
         # Remote targeting (emux-remote/1.0) requires >=1 channel; a bare
         # registration must stay reachable (EID-869).
         entry["channels"] = ["default"]
+    # Ask tmux BEFORE taking the lock — no point holding a fleet-wide lock
+    # across a subprocess.
     code, out, _err = _run_tmux(
         ["display-message", "-p", "-t", args.session, "#{pane_current_path}"]
     )
     entry["cwd"] = (out.strip() if code == 0 else "") or os.getcwd()
-    registry[args.name] = entry
-    _save_registry(registry)
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        registry[args.name] = entry
+        _save_registry(registry)
     _start_stream_log(args.session, args.name)  # arm durable logging on register
     suffix = f" channels={','.join(entry['channels'])}" if entry["channels"] else ""
     print(f"registered '{args.name}' → {args.session}{suffix}")
@@ -861,12 +872,13 @@ def cmd_log(args: argparse.Namespace) -> int:
 
 
 def cmd_unregister(args: argparse.Namespace) -> int:
-    registry = _load_registry()
-    if args.name not in registry:
-        print(f"emux: '{args.name}' not registered.", file=sys.stderr)
-        return 1
-    removed = registry.pop(args.name)
-    _save_registry(registry)
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        if args.name not in registry:
+            print(f"emux: '{args.name}' not registered.", file=sys.stderr)
+            return 1
+        removed = registry.pop(args.name)
+        _save_registry(registry)
     print(f"unregistered '{args.name}' (was → {removed['session']})")
     return 0
 

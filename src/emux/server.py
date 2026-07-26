@@ -636,19 +636,99 @@ def _live_sessions(host: str | None = None) -> list[dict[str, Any]]:
     return sessions
 
 
-def _load_registry() -> dict[str, dict[str, Any]]:
-    """Load the named-session registry from disk. Returns empty dict if missing."""
+class RegistryUnreadable(Exception):
+    """The registry file exists but could not be parsed.
+
+    Distinct from "absent" on purpose. Absent legitimately means zero entries;
+    present-but-unreadable means we do not KNOW the entries, and the two must
+    never collapse into the same empty dict — see `_load_registry`.
+    """
+
+
+@contextlib.contextmanager
+def _registry_lock():
+    """Serialize the whole load → modify → save cycle across processes.
+
+    The registry is read-modify-written from ten call sites with no lock. Two of
+    the nineteen live agents registering at the same moment both load the same
+    81 entries, each adds its own, each writes the whole dict back — last writer
+    wins and the other agent's entry is gone with no error. The file write is
+    atomic (tmp + rename), so nothing is ever corrupted; what is lost is the
+    other agent's fact.
+
+    This is the cheap stopgap while the SQLite store (EID-1046) lands: fcntl was
+    already imported and this exact pattern already guards gate approvals.
+    """
+    lock_path = REGISTRY_PATH.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _load_registry(strict: bool = False) -> dict[str, dict[str, Any]]:
+    """Load the named-session registry. Empty dict if the file does not exist.
+
+    `strict=True` (every WRITER must use it) raises RegistryUnreadable rather
+    than returning {} when the file is present but unparseable. This used to
+    fail open: a single unreadable read returned {}, and the next save then
+    persisted that empty dict over all 81 entries. One transient read error —
+    a truncated write, a full disk, a permissions blip — silently destroyed the
+    whole registry, including the 23 entries carrying Linear links and the 5
+    carrying acceptance criteria that exist nowhere else.
+
+    Readers keep the lenient default: a corrupt registry should degrade a list
+    view, not crash it. Writers must never guess.
+    """
     if not REGISTRY_PATH.exists():
         return {}
     try:
-        return json.loads(REGISTRY_PATH.read_text())
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(REGISTRY_PATH.read_text())
+    except (json.JSONDecodeError, OSError) as e:
+        if strict:
+            raise RegistryUnreadable(f"{REGISTRY_PATH}: {e}") from e
         return {}
+    if not isinstance(data, dict):
+        if strict:
+            raise RegistryUnreadable(f"{REGISTRY_PATH}: top level is not an object")
+        return {}
+    return data
 
 
-def _save_registry(registry: dict[str, dict[str, Any]]) -> None:
-    """Atomically write the registry to disk."""
+def _save_registry(registry: dict[str, dict[str, Any]], allow_shrink: bool = False) -> None:
+    """Atomically write the registry, refusing implausible mass deletions.
+
+    The last line of defence behind the lock and the strict load. A write that
+    would drop most of the registry is far more likely to be a bug — a failed
+    read that returned {} — than an intentional purge, and the entries most
+    worth keeping are the stale ones nobody would deliberately remove. So we
+    refuse it and say why, rather than doing as we are told.
+
+    `allow_shrink=True` is for callers genuinely removing many entries at once.
+    """
     REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not allow_shrink and REGISTRY_PATH.exists():
+        try:
+            current = json.loads(REGISTRY_PATH.read_text())
+        except (json.JSONDecodeError, OSError):
+            # Unreadable is the MOST dangerous moment to overwrite, not the
+            # safest: we cannot tell what is about to be destroyed, and a
+            # corrupt file is often still recoverable by hand. Letting the
+            # write through here is the original disaster path — bad read
+            # returns {}, save clobbers the file, evidence gone.
+            raise RegistryUnreadable(
+                f"{REGISTRY_PATH} exists but could not be parsed; refusing to overwrite it. "
+                "Recover or move the file aside, then retry."
+            ) from None
+        if isinstance(current, dict) and len(current) >= 4 and len(registry) < len(current) / 2:
+            raise RegistryUnreadable(
+                f"refusing to shrink registry from {len(current)} to {len(registry)} entries; "
+                "this is the fail-open signature (a bad read persisted as a purge). "
+                "Pass allow_shrink=True if the deletion is real."
+            )
     tmp = REGISTRY_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(registry, indent=2, sort_keys=True) + "\n")
     tmp.replace(REGISTRY_PATH)
@@ -1042,7 +1122,6 @@ async def tmux_register(
         The registry entry that was saved, plus whether the underlying tmux
         session is currently live.
     """
-    registry = _load_registry()
     entry = {
         "session": session,
         "description": description,
@@ -1059,11 +1138,17 @@ async def tmux_register(
             return {"ok": False, "error": str(e)}
     elif linear_project or linear_team or acceptance_criteria:
         return {"ok": False, "error": "linear_issue is required with Linear metadata"}
-    entry["channels"] = channel_store.resolve_channels(name, {**entry, "channels": channels or []})
     if host:
         entry["host"] = host  # remote session: all ops for this name run over ssh
-    registry[name] = entry
-    _save_registry(registry)
+    # Load and save inside ONE lock: nineteen agents can call this concurrently,
+    # and an unlocked read-modify-write drops whichever entry lost the race.
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        entry["channels"] = channel_store.resolve_channels(
+            name, {**entry, "channels": channels or []}
+        )
+        registry[name] = entry
+        _save_registry(registry)
     # REAL liveness — hooking into an existing session must confirm it exists,
     # local or remote. Assuming a remote session is live because a host was named
     # is a false green (you could "adopt" a session that isn't there).
@@ -1160,15 +1245,16 @@ async def tmux_linear_link(
     acceptance_criteria: list[str] | None = None,
 ) -> dict[str, Any]:
     """Link one managed session to a Linear work contract; does not write Linear."""
-    registry = _load_registry()
-    try:
-        contract = linear_store.link_session(
-            registry, session, issue, project, team, acceptance_criteria
-        )
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
-    registry[session]["channels"] = channel_store.resolve_channels(session, registry[session])
-    _save_registry(registry)
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        try:
+            contract = linear_store.link_session(
+                registry, session, issue, project, team, acceptance_criteria
+            )
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        registry[session]["channels"] = channel_store.resolve_channels(session, registry[session])
+        _save_registry(registry)
     return {
         "ok": True,
         "session": session,
@@ -1234,11 +1320,12 @@ async def tmux_linear_status(
 @audited
 async def tmux_unregister(name: str) -> dict[str, Any]:
     """Remove a named session from the registry. Does NOT touch tmux itself."""
-    registry = _load_registry()
-    if name not in registry:
-        return {"ok": False, "error": "not_registered", "name": name}
-    removed = registry.pop(name)
-    _save_registry(registry)
+    with _registry_lock():
+        registry = _load_registry(strict=True)
+        if name not in registry:
+            return {"ok": False, "error": "not_registered", "name": name}
+        removed = registry.pop(name)
+        _save_registry(registry)
     return {"ok": True, "name": name, "removed_entry": removed}
 
 
