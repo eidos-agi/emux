@@ -1262,6 +1262,52 @@ def cmd_gates(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_store(args: argparse.Namespace) -> int:
+    """Build/inspect the SQLite fleet store. NEVER writes registry.json.
+
+    Migration is a one-way read: registry file → store. The live registry is
+    left exactly as it was, so backing this out is `rm` on the store file.
+    """
+    from . import store
+
+    registry = store.load_registry_copy(args.registry)
+    if not registry:
+        print("emux store: no registry entries found", file=sys.stderr)
+        return 1
+
+    if args.action == "migrate":
+        conn = store.connect(args.db)
+        counts = store.migrate_registry(conn, registry)
+        out = store.export_registry(conn)
+        # Prove the round-trip HERE, not in a test that ran on someone else's
+        # machine: 23 entries carry Linear links and 5 carry acceptance criteria
+        # that exist nowhere else. Refuse to report success if any changed.
+        lost = [k for k in registry if k not in out or out[k] != registry[k]]
+        if lost:
+            print(f"emux store: ROUND-TRIP FAILED for {len(lost)} entries: {lost[:5]}",
+                  file=sys.stderr)
+            return 1
+        print(f"migrated {counts['nodes']} nodes, {counts['edges']} edges, "
+              f"{counts['missions']} missions → {args.db or store.STORE_PATH}")
+        print(f"round-trip verified: all {len(registry)} entries identical "
+              f"(registry.json untouched)")
+        return 0
+
+    # status
+    conn = store.connect(args.db)
+    live = {s["name"] for s in _live_sessions()}
+    from collections import Counter
+
+    states = Counter(
+        store.liveness(r, live, reachable_hosts=[]) for r in conn.execute("SELECT * FROM nodes")
+    )
+    print(f"store: {args.db or store.STORE_PATH}  (enabled={store.enabled()})")
+    for state in ("live", "idle", "archived", "unknown"):
+        print(f"  {state:9s} {states.get(state, 0)}")
+    print("  note: 'unknown' includes every unreachable remote node — never read as dead")
+    return 0
+
+
 def cmd_comms(args: argparse.Namespace) -> int:
     """Read the comms ledger. Reads are NOT in here by design — they are counted
     in reads.json, because 1,865 captures against 1,642 sends is what burying
@@ -1715,6 +1761,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_comms.add_argument("--json", action="store_true", help="print structured JSON")
 
+    p_store = sub.add_parser(
+        "store", help="SQLite fleet store (EID-1046) — read-only against registry.json"
+    )
+    p_store.add_argument("action", choices=["migrate", "status"])
+    p_store.add_argument("--registry", help="registry file to READ (default: the live one)")
+    p_store.add_argument("--db", help="store file to write (default: ~/.local/state/emux/fleet.db)")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None:
@@ -1775,6 +1828,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_head(args)
     if args.cmd == "comms":
         return cmd_comms(args)
+    if args.cmd == "store":
+        return cmd_store(args)
     if args.cmd == "doctor":
         return cmd_doctor(args)
     if args.cmd == "gates":
