@@ -47,6 +47,7 @@ from . import __version__
 from . import comms as _comms
 from . import help as _help
 from . import server as _server
+from . import webauth as _webauth
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8689
@@ -4139,6 +4140,29 @@ class EmuxWebHandler(BaseHTTPRequestHandler):
     # boundary. Never infer controller trust from localhost or browser headers.
     remote_controller_api: Any = None
 
+    # Set at bind time. None = loopback = no auth required (the local case must
+    # stay frictionless). A token here means the daemon is reachable beyond this
+    # machine and every request must prove it is allowed to drive the fleet.
+    auth_token: str | None = None
+
+    def _authed(self) -> tuple[bool, str]:
+        """(allowed, actor). Fail CLOSED: no token, no access — never a silent
+        downgrade to a read-only view the caller was not granted."""
+        if self.auth_token is None:
+            return True, "local"
+        path = urlparse(self.path).path
+        if _webauth.exempt(path):
+            return True, "controller"  # carries its own credential
+        candidate = _webauth.presented(self.headers, self.headers.get("Cookie"))
+        if _webauth.valid(candidate, self.auth_token):
+            return True, _webauth.actor(self.client_address[0] if self.client_address else None)
+        return False, "unauthenticated"
+
+    def _deny(self) -> None:
+        self._json({"ok": False, "error": "unauthorized",
+                    "hint": "open the URL printed by `emux web` once, or send "
+                            "Authorization: Bearer <token>"}, 401)
+
     def _controller_error(self, exc: Exception) -> None:
         from .remote_control.protocol import ProtocolError
         if not isinstance(exc, ProtocolError):
@@ -4187,6 +4211,24 @@ class EmuxWebHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 (http.server API)
         url = urlparse(self.path)
+        # One-time credential handover so the control room is openable from a
+        # phone or iPad: hit the printed URL once, the token moves into an
+        # HttpOnly cookie, and the redirect strips it back out of the address
+        # bar so it does not linger in history or a screenshot.
+        if self.auth_token is not None and url.path in ("/", "/index.html"):
+            offered = parse_qs(url.query or "").get("token", [None])[0]
+            if offered and _webauth.valid(offered, self.auth_token):
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", _webauth.cookie_header_value(self.auth_token))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        if url.path != "/healthz":  # liveness probe leaks nothing; see below
+            ok, _actor = self._authed()
+            if not ok:
+                self._deny()
+                return
         if url.path == "/" or url.path == "/index.html":
             body = _help.control_room_page(PAGE, __version__).replace("__OS__", _host_os()).encode()
             self.send_response(200)
@@ -4344,6 +4386,15 @@ class EmuxWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         url = urlparse(self.path)
+        # Every write — send keys, answer a gate, spawn, interrupt — is gated.
+        # This is the branch the issue is actually about.
+        ok, actor = self._authed()
+        if not ok:
+            self._deny()
+            return
+        # Name the actor on the message itself, so the comms ledger records WHO
+        # drove the fleet rather than only that something did.
+        _comms.begin(from_agent=f"web:{actor}", intent="control-room write")
         controller_submit = url.path == "/api/controller/v1/requests"
         controller_cancel = re.fullmatch(
             r"/api/controller/v1/requests/([^/]+)/cancel", url.path)
@@ -4584,6 +4635,12 @@ def run_web(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, open_browser: bo
     EmuxWebHandler.extra_host = host if host not in _LOCALHOSTS else None
     EmuxWebHandler.public_origin = public_origin
     EmuxWebHandler.remote_controller_api = _remote_controller_from_env()
+    # Auth switches on exactly when the trust boundary is crossed. Loopback
+    # stays frictionless; anything reachable from another machine must present
+    # a credential before it can type into a session (EID-1029).
+    EmuxWebHandler.auth_token = (
+        _webauth.load_or_create_token() if _webauth.required(host) else None
+    )
     try:
         server = ThreadingHTTPServer((host, port), EmuxWebHandler)
     except OSError as e:
@@ -4609,10 +4666,14 @@ def run_web(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, open_browser: bo
 
     url = f"http://{host}:{port}"
     print(f"emux web daemon → {url}  (Ctrl-C to stop)")
-    if host not in _LOCALHOSTS:
-        print("  WARNING: bound beyond localhost. The API blocks foreign Host/Origin", file=sys.stderr)
-        print("  requests, but there is still NO authentication — anyone who can reach", file=sys.stderr)
-        print("  this port and forge a matching Host header can type into your sessions.", file=sys.stderr)
+    if EmuxWebHandler.auth_token:
+        print(f"  bound beyond localhost — AUTH REQUIRED. Open this once:\n"
+              f"    {url}/?token={EmuxWebHandler.auth_token}\n"
+              f"  The token moves into an HttpOnly cookie and drops out of the URL.\n"
+              f"  Token file: {_webauth.TOKEN_PATH} (delete it to rotate).\n"
+              f"  NOTE: one shared token cannot tell two people apart. Where\n"
+              f"  `tailscale whois` can name the caller, the audit trail uses that.",
+              file=sys.stderr)
     if open_browser:
         import webbrowser
         webbrowser.open(url)
