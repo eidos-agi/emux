@@ -1,5 +1,12 @@
 # emux web — north star
 
+> **Scope note (2026-07-26).** What follows describes the surface as built: one
+> operator, a handful of sessions, one screen. That framing is now the *floor*,
+> not the goal. The governed unit is moving from the session to the **mission**,
+> with workers becoming ephemeral and anonymous under it — see
+> [ADR-0002](decisions/0002-mission-is-the-governed-unit.md). Read the non-goals
+> below with that in mind; two of them have already expired.
+
 ## The job
 
 **Watch and steer several local agent/tmux sessions from one screen.**
@@ -30,11 +37,24 @@ nudge one — instead of cycling through tmux panes.
 
 ## Non-goals (deliberately)
 
-- **Not the deployed/hosted fleet view.** emux sees tmux on *this machine*.
-  The Railway/bot-farm/MCP fleet is a different, bigger surface.
-- **Not multi-user / no authentication.** It binds localhost and treats that as
-  the trust boundary (with Host/Origin guards against browser-based forgery).
-  Don't expose it to a network you don't fully control.
+- ~~**Not the deployed/hosted fleet view.**~~ **EXPIRING.** emux sees tmux on
+  *this machine* — but the machine boundary is not where the work stops. A grok
+  worker on the Mac mini (`mac-mini-01:tmux16`, mission `dally-tally-build-macmini`)
+  is live, load-bearing, and structurally invisible to a local survey. Today the
+  only record of it lives in `grok-boss/boss.db`. Remote workers are part of the
+  tree, so discovery has to be, too.
+- ~~**Not multi-user / no authentication.**~~ **EXPIRED 2026-07-25.** This held
+  only while the trust boundary was loopback. It is not any more: the control
+  room was bound to a tailnet address so it could be opened from an iPad, which
+  means anything reaching that port can drive the whole fleet — send keys, answer
+  approval gates, spawn and interrupt workers — with no credential.
+
+  The Host/Origin guards remain correct and remain *orthogonal*: they defeat DNS
+  rebinding and cross-site forgery. Neither authenticates anybody.
+
+  This is the transmitter, not the swarm. Workers are meant to be cheap and
+  disposable; access to the thing that directs them is the opposite. Auth is now
+  ship-blocking — see EID-1029 and ADR-0002.
 - **Not a tmux replacement.** It observes and drives existing sessions; it never
   spawns or kills them. Lifecycle stays yours.
 - **`manages` edges are declared, not observed.** The hierarchy reflects what
