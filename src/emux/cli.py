@@ -1293,6 +1293,35 @@ def cmd_store(args: argparse.Namespace) -> int:
               f"(registry.json untouched)")
         return 0
 
+    if args.action == "lint":
+        conn = store.connect(args.db)
+        bad = store.untargetable(conn)
+        total = conn.execute("SELECT COUNT(*) c FROM nodes").fetchone()["c"]
+        if not bad:
+            print(f"all {total} nodes are targetable")
+            return 0
+        no_cwd = [b for b in bad if any("no cwd" in w for w in b["why"])]
+        print(f"{len(bad)} of {total} nodes are degraded; {len(no_cwd)} have no cwd\n")
+        for b in bad[:40]:
+            print(f"  {b['registry_name'] or b['node_id']}: {'; '.join(b['why'])}")
+        if len(bad) > 40:
+            print(f"  … and {len(bad) - 40} more")
+        print(
+            "\nnote: a bare entry's cwd is NOT recoverable once its session has exited —"
+            "\n  `emux register` stamps cwd only for entries created after that fix (EID-869)."
+        )
+        return 1
+
+    if args.action == "probe":
+        conn = store.connect(args.db)
+        live = {s["name"] for s in _live_sessions()}
+        t = store.probe_tmux(conn, live)
+        x = store.probe_transcripts(conn)
+        b = store.probe_bossdb(conn)
+        print(f"observed: {t} from tmux, {x} from transcripts, {b} from boss.db")
+        print("(all three sources are READ-ONLY; boss.db is opened mode=ro)")
+        return 0
+
     # status
     conn = store.connect(args.db)
     live = {s["name"] for s in _live_sessions()}
@@ -1764,7 +1793,7 @@ def main(argv: list[str] | None = None) -> int:
     p_store = sub.add_parser(
         "store", help="SQLite fleet store (EID-1046) — read-only against registry.json"
     )
-    p_store.add_argument("action", choices=["migrate", "status"])
+    p_store.add_argument("action", choices=["migrate", "probe", "lint", "status"])
     p_store.add_argument("--registry", help="registry file to READ (default: the live one)")
     p_store.add_argument("--db", help="store file to write (default: ~/.local/state/emux/fleet.db)")
 

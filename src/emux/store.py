@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -417,6 +418,194 @@ def export_registry(conn: sqlite3.Connection) -> dict[str, Any]:
         if kids or "manages" in entry:
             entry["manages"] = kids
         out[n["registry_name"]] = entry
+    return out
+
+
+# ── discovery: three sources, because each is blind to the others ────────────
+
+
+def _slug(cwd: str) -> str:
+    """A cwd as Claude Code's transcript directory name: `/` and `.` become `-`.
+
+    Mapped FORWARD (cwd → slug) on purpose. The reverse is ambiguous — both `/`
+    and `.` collapse to the same character, so `-Users-x--local` could be
+    `.local` or `/local` — and guessing wrong silently mis-attributes a
+    mission's activity to the wrong node.
+    """
+    return re.sub(r"[/.]", "-", cwd)
+
+
+def probe_tmux(conn: sqlite3.Connection, live_sessions: Iterable[str], host: str | None = None) -> int:
+    """Stamp nodes visible in a tmux inventory. A live session is the strongest
+    observation there is: the process exists right now."""
+    now = time.time()
+    n = 0
+    for session in live_sessions:
+        nid = node_id(session, host)
+        cur = conn.execute(
+            "UPDATE nodes SET last_seen=?, last_seen_src='tmux' WHERE node_id=?", (now, nid)
+        )
+        n += cur.rowcount
+    return n
+
+
+def probe_transcripts(conn: sqlite3.Connection, projects_root: Path | str | None = None) -> int:
+    """Stamp nodes from Claude Code transcript mtimes — the idle/archived source.
+
+    This is what makes a big tree affordable: an idle mission is a `cwd` plus a
+    transcript on disk, costing nothing, so "show me everything from the last 15
+    days" is cheap. Without it every non-live node is `unknown` forever.
+    """
+    root = Path(projects_root or (Path.home() / ".claude" / "projects"))
+    if not root.is_dir():
+        return 0
+    n = 0
+    for row in conn.execute("SELECT node_id, cwd FROM nodes WHERE cwd != ''").fetchall():
+        d = root / _slug(row["cwd"])
+        if not d.is_dir():
+            continue
+        try:
+            newest = max((f.stat().st_mtime for f in d.glob("*.jsonl")), default=None)
+        except OSError:
+            continue
+        if newest is None:
+            continue
+        cur = conn.execute(
+            """UPDATE nodes SET last_seen=?, last_seen_src='transcript'
+               WHERE node_id=? AND (last_seen IS NULL OR last_seen < ?)""",
+            (newest, row["node_id"], newest),
+        )
+        n += cur.rowcount
+    return n
+
+
+def probe_bossdb(conn: sqlite3.Connection, path: Path | str | None = None) -> int:
+    """Stamp REMOTE workers from boss.db — the only record of a worker on
+    another machine, which no local survey can see.
+
+    READ-ONLY, and opened read-only at the URI level: boss.db is live and in use
+    by running agents. We take its `last_seen` observations and none of its
+    asserted state — `lane='active'` is what lied about a worker dead 26 hours.
+    """
+    p = Path(path or (Path.home() / ".grok/plugin-data/grok-boss/boss.db"))
+    if not p.exists():
+        return 0
+    n = 0
+    try:
+        src = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5.0)
+        src.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return 0
+
+    def query(sql: str) -> list[sqlite3.Row]:
+        """Each source degrades on its own. boss.db is someone else's schema and
+        it evolves; one renamed column must not silently zero every other
+        source and report 'no remote workers found' when there are some."""
+        try:
+            return src.execute(sql).fetchall()
+        except sqlite3.Error:
+            return []
+
+    try:
+        hints = query("SELECT needle, session_id, cwd, last_seen FROM window_hints")
+        # `tty` is the column name, but its VALUES are already a mix of
+        # `host:session` (rentamac:gms-harvest-native) and raw ttys
+        # (/dev/ttys009) — boss.db half-migrated to the right key without
+        # renaming the column. The host:session ones match our node_id
+        # exactly; the /dev/tty ones are the stale-key trap, so skip them.
+        checkpoints = query(
+            "SELECT tty, updated_at FROM worker_checkpoints WHERE tty NOT LIKE '/dev/%'"
+        )
+    finally:
+        src.close()
+
+    def observe(where: str, params: tuple) -> int:
+        cur = conn.execute(
+            f"""UPDATE nodes SET last_seen=?, last_seen_src='boss.db'
+                WHERE {where} AND (last_seen IS NULL OR last_seen < ?)""",
+            params,
+        )
+        return cur.rowcount
+
+    for c in checkpoints:
+        if c["updated_at"]:
+            n += observe("node_id=?", (c["updated_at"], c["tty"], c["updated_at"]))
+
+    for h in hints:
+        if not h["last_seen"]:
+            continue
+        # Several join keys because boss.db names workers inconsistently:
+        # `needle` is sometimes the session name, sometimes a prose title;
+        # `session_id` is sometimes the session name, sometimes a uuid, sometimes
+        # the literal "this-grok-session". cwd is the most stable of the three.
+        for where, key in (
+            ("session=?", h["needle"]),
+            ("session=?", h["session_id"]),
+            ("cwd=? AND cwd != ''", h["cwd"]),
+        ):
+            if key and key != "this-grok-session":
+                n += observe(where, (h["last_seen"], key, h["last_seen"]))
+    return n
+
+
+def dropped_missions(
+    conn: sqlite3.Connection,
+    live_sessions: Iterable[str],
+    linear_states: dict[str, str],
+    reachable_hosts: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Missions Linear still calls In Progress with no live worker — the alarm.
+
+    `linear_states` maps issue id → Linear state, supplied by the caller. emux
+    deliberately holds no Linear API client: the point is to compare OBSERVED
+    local state against Linear's, and mixing the fetch into the comparison would
+    make the comparison untestable offline.
+    """
+    live = set(live_sessions)
+    out = []
+    for m in conn.execute("SELECT * FROM missions"):
+        mission = m["mission_id"]
+        nodes = conn.execute("SELECT * FROM nodes WHERE mission=?", (mission,)).fetchall()
+        if not nodes:
+            continue
+        states = [liveness(n, live, reachable_hosts) for n in nodes]
+        if "live" in states or "unknown" in states:
+            continue  # someone is working it, or we could not see
+        if not any(dropped(s, linear_states.get(mission)) for s in states):
+            continue
+        out.append(
+            {
+                "mission": mission,
+                "linear_state": linear_states.get(mission),
+                "workers": len(nodes),
+                "sessions": [n["session"] for n in nodes],
+                "last_seen": max((n["last_seen"] or 0) for n in nodes) or None,
+            }
+        )
+    return out
+
+
+def untargetable(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Nodes that cannot be resumed or observed, and why (EID-869's lint).
+
+    `emux register` stamps `cwd` now, but that fix only ever helped entries
+    registered AFTER it landed. Everything older is bare — and without a cwd a
+    node has no identity for resume (`--continue` is directory-scoped) and no
+    transcript to read a last-activity time from, so it can never leave the
+    `unknown` state no matter how many probes run. Naming them is the only
+    honest option: the cwd of a session that already exited is not recoverable.
+    """
+    out = []
+    for n in conn.execute("SELECT * FROM nodes ORDER BY registry_name"):
+        why = []
+        if not n["cwd"]:
+            why.append("no cwd — cannot resume, cannot find transcript")
+        if n["last_seen"] is None:
+            why.append("never observed")
+        if why:
+            out.append(
+                {"node_id": n["node_id"], "registry_name": n["registry_name"], "why": why}
+            )
     return out
 
 
