@@ -48,6 +48,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from . import channels as channel_store
+from . import comms
 from . import linear as linear_store
 
 mcp = FastMCP("emux")
@@ -352,6 +353,14 @@ def _append_signal_ledger(signal: dict[str, Any]) -> None:
             f.write(json.dumps(signal) + "\n")
     except Exception:
         pass
+    # ACTED-ON, the third fact. Reuses the existing @@EMUX@@ up-channel rather
+    # than inventing a second signal: a worker that answers is the only witness
+    # to having acted. Its silence is NOT evidence of non-delivery — plenty of
+    # workers never echo at all — so read this beside `delivered`, never instead.
+    try:
+        comms.correlate_ack(signal.get("session", ""), signal.get("kind", ""), signal.get("payload", ""))
+    except Exception:  # noqa: BLE001 — correlation must never break the up-channel
+        pass
 
 
 def _load_offsets() -> dict[str, int]:
@@ -503,7 +512,24 @@ def _run_tmux(args: list[str], timeout: int = 10, host: str | None = None) -> tu
         timeout=timeout,
         check=False,
     )
+    # THE CHOKEPOINT. Every tmux command emux runs — local and `ssh host tmux`
+    # alike — lands here, so this is the one place that can see both. A shim
+    # around the local tmux binary could never see the ssh form, because that
+    # invokes the REMOTE tmux. Comms are recorded verbatim; reads are counted.
+    kind = comms.classify(args)
+    if kind == "comms":
+        comms.record_send(args, _target_of(args), host, proc.returncode, proc.stderr)
+    elif kind == "read":
+        comms.count_read(args[0])
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def _target_of(args: list[str]) -> str | None:
+    """The session named by `-t` in a tmux argv, without its window/pane suffix."""
+    for i, a in enumerate(args):
+        if a == "-t" and i + 1 < len(args):
+            return args[i + 1].split(":", 1)[0].split(".", 1)[0]
+    return None
 
 
 def _resolve_target(
@@ -1683,6 +1709,10 @@ async def tmux_send(
         return {"ok": False, "error": err or "not_registered", "name": target}
     if host is None and _resolve_tmux() is None:
         return {"ok": False, "error": "tmux_not_installed"}
+    # Open the message BEFORE any keystroke leaves, so every transport event
+    # below — the text, the settle-Enter, a resubmit — folds into one message
+    # with the sender's identity attached, instead of N unattributed rows.
+    msg_id = comms.begin(intent="tmux_send")
     agent = _pane_agent(session, host)
     if settle is None:
         # The paste-detection quirk belongs to the AGENT, not to the caller.
@@ -1776,6 +1806,11 @@ async def tmux_send(
         elif c is False:
             out["submitted"] = True
         # c is None → composer box not parseable; report nothing rather than guess
+    # DELIVERED is a fact about the pane, not about the exit status: `sent_ok`
+    # is already true above even when the text is still sitting in the composer.
+    # Absent a composer to read (a shell, an unknown TUI), it stays "unknown" —
+    # never upgraded to delivered on the strength of tmux having accepted it.
+    comms.mark_delivered(msg_id, out.get("submitted"))
     return out
 
 

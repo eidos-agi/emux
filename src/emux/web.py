@@ -44,6 +44,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from . import comms as _comms
 from . import help as _help
 from . import server as _server
 
@@ -1823,6 +1824,12 @@ def send_payload(session: str, keys: str, literal: bool = True, enter: bool = Tr
     those characters; literal=False interprets tmux key names (UI control chips)."""
     if host is None and _server._resolve_tmux() is None:
         return {"ok": False, "error": "tmux_not_installed"}
+    # Attribute the message to the control room so it is not filed as an
+    # unattributed bypass. NOTE the honest ceiling: "web" is the surface, not a
+    # person. This endpoint has no authentication (EID-1029), so nothing here
+    # can name WHO sent it. Until auth lands, every control-room message in the
+    # ledger is anonymous — the log is complete but the actor column is not.
+    _comms.begin(from_agent="web", intent="control-room send")
     if literal:
         if keys:
             code, _, err = _server._run_tmux(["send-keys", "-t", session, "-l", keys], host=host)

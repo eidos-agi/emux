@@ -1262,6 +1262,34 @@ def cmd_gates(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_comms(args: argparse.Namespace) -> int:
+    """Read the comms ledger. Reads are NOT in here by design — they are counted
+    in reads.json, because 1,865 captures against 1,642 sends is what burying
+    the signal looks like."""
+    from . import comms
+
+    rows = comms.unacked(args.age) if args.unacked else comms.messages(args.limit)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("(no messages)" if not args.unacked else f"no unacked messages older than {args.age}s")
+        return 0
+    for m in rows:
+        payload = m.get("payload") or []
+        text = " ".join(payload[3:]) if len(payload) > 3 else " ".join(payload)
+        delivered = m.get("delivered")
+        mark = {True: "✓", False: "✗ NOT SUBMITTED", "unknown": "?"}.get(delivered, "?")
+        ack = m.get("ack_kind") or "—"
+        flag = "  ⚠ BYPASS" if m.get("bypass") else ""
+        print(
+            f"{m.get('t_utc','?')}  {m.get('from_agent','?')} → {m.get('to_session_key','?')}"
+            f"  [sent {'ok' if m.get('sent_ok') else 'FAIL'} / delivered {mark} / ack {ack}]{flag}"
+        )
+        print(f"    {text[:160]}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Diagnose a session's environment (liveness, capture, log, gate, fs access)."""
     from .server import doctor
@@ -1670,6 +1698,23 @@ def main(argv: list[str] | None = None) -> int:
         help="print the tmux attach command without opening a terminal",
     )
 
+    p_comms = sub.add_parser(
+        "comms", help="read the permanent inter-agent message ledger"
+    )
+    p_comms.add_argument("-n", "--limit", type=int, default=20, help="how many messages")
+    p_comms.add_argument(
+        "--unacked",
+        action="store_true",
+        help="only messages with no worker ack — the alarm (see --help notes)",
+    )
+    p_comms.add_argument(
+        "--age",
+        type=int,
+        default=900,
+        help="seconds before an unacked message counts as overdue (default 900)",
+    )
+    p_comms.add_argument("--json", action="store_true", help="print structured JSON")
+
     args = parser.parse_args(argv)
 
     if args.cmd is None:
@@ -1728,6 +1773,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_run(args)
     if args.cmd == "head":
         return cmd_head(args)
+    if args.cmd == "comms":
+        return cmd_comms(args)
     if args.cmd == "doctor":
         return cmd_doctor(args)
     if args.cmd == "gates":
