@@ -1318,9 +1318,47 @@ def cmd_store(args: argparse.Namespace) -> int:
         t = store.probe_tmux(conn, live)
         x = store.probe_transcripts(conn)
         b = store.probe_bossdb(conn)
-        print(f"observed: {t} from tmux, {x} from transcripts, {b} from boss.db")
-        print("(all three sources are READ-ONLY; boss.db is opened mode=ro)")
+        msg = f"observed: {t} from tmux, {x} from transcripts, {b} from boss.db"
+        if not args.no_remote:
+            hosts, errs = store.probe_hosts(conn)
+            msg += f", {len(hosts)} remote hosts reached"
+            for e in errs:
+                print(f"  unreachable (recorded as UNKNOWN, never dead): {e}", file=sys.stderr)
+        print(msg)
+        print("(all sources are READ-ONLY; boss.db is opened mode=ro)")
         return 0
+
+    if args.action == "dropped":
+        conn = store.connect(args.db)
+        try:
+            states = json.loads(Path(args.states).read_text()) if args.states else {}
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"emux store: cannot read --states: {e}", file=sys.stderr)
+            return 2
+        if not states:
+            print("emux store dropped: --states is required (issue -> Linear state).\n"
+                  "  emux holds no Linear client on purpose: the comparison must be\n"
+                  "  testable offline, so the caller supplies Linear's truth.", file=sys.stderr)
+            return 2
+        live = {s["name"] for s in _live_sessions()}
+        reachable, errs = ((set(), []) if args.no_remote else store.probe_hosts(conn))
+        found = store.dropped_missions(conn, live, states, reachable_hosts=reachable)
+        for e in errs:
+            print(f"  host unreachable — its missions stay UNKNOWN, not dropped: {e}",
+                  file=sys.stderr)
+        if args.json:
+            print(json.dumps(found, indent=2))
+            return 1 if found else 0
+        if not found:
+            print("no dropped work found")
+            return 0
+        print(f"DROPPED WORK — {len(found)} mission(s) In Progress with no live worker:\n")
+        for d in found:
+            age = f"{(time.time() - d['last_seen']) / 86400:.1f}d ago" if d["last_seen"] else "never seen"
+            print(f"  {d['mission']}  [{d['linear_state']}]  {d['workers']} worker(s), last {age}")
+            for s in d["sessions"]:
+                print(f"      {s}")
+        return 1
 
     # status
     conn = store.connect(args.db)
@@ -1793,7 +1831,10 @@ def main(argv: list[str] | None = None) -> int:
     p_store = sub.add_parser(
         "store", help="SQLite fleet store (EID-1046) — read-only against registry.json"
     )
-    p_store.add_argument("action", choices=["migrate", "probe", "lint", "status"])
+    p_store.add_argument("action", choices=["migrate", "probe", "lint", "dropped", "status"])
+    p_store.add_argument("--states", help="JSON file mapping issue id -> Linear state")
+    p_store.add_argument("--no-remote", action="store_true", help="skip ssh reachability probes")
+    p_store.add_argument("--json", action="store_true", help="print structured JSON")
     p_store.add_argument("--registry", help="registry file to READ (default: the live one)")
     p_store.add_argument("--db", help="store file to write (default: ~/.local/state/emux/fleet.db)")
 

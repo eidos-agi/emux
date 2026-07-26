@@ -177,6 +177,71 @@ def test_a_done_mission_is_not_dropped(db):
     assert store.dropped_missions(db, [], {"EID-1": "Done"}) == []
 
 
+def test_checkpoint_updated_at_is_not_treated_as_a_sighting(db, tmp_path):
+    """worker_checkpoints.updated_at records when someone WROTE the row, not
+    when the worker was seen. Using it stamped a remote worker as seen 35
+    minutes ago while its host's tmux had no such session — the same
+    asserted-not-observed error that made boss.db call a dead worker active."""
+    boss = tmp_path / "boss.db"
+    src = sqlite3.connect(boss)
+    src.executescript(
+        """CREATE TABLE window_hints (needle TEXT, tty TEXT, session_id TEXT,
+                                      cwd TEXT, notes TEXT, last_seen REAL);
+           CREATE TABLE worker_checkpoints (tty TEXT PRIMARY KEY, lane TEXT,
+                                            updated_at REAL);"""
+    )
+    src.execute(
+        "INSERT INTO worker_checkpoints VALUES ('rentamac:ghost','active',?)", (time.time(),)
+    )
+    src.commit()
+    src.close()
+
+    store.upsert_node(db, session="ghost", host="rentamac")
+    store.probe_bossdb(db, boss)
+    assert db.execute("SELECT last_seen FROM nodes").fetchone()["last_seen"] is None
+
+
+def test_absent_on_a_reachable_host_is_an_observation(db):
+    """"Not in the session list of a host we reached" is a fact, even with no
+    idea when it last ran. Without this, a remote worker that was never
+    observed stays `unknown` forever and its dropped work is never surfaced."""
+    store.upsert_node(db, session="gone", host="rentamac")  # last_seen NULL
+    node = db.execute("SELECT * FROM nodes").fetchone()
+    assert store.observed_not_live(node, live_sessions=["other"], reachable_hosts=["rentamac"])
+    assert not store.observed_not_live(node, live_sessions=["other"], reachable_hosts=[])
+    # ...and liveness still refuses to date it
+    assert store.liveness(node, ["other"], reachable_hosts=["rentamac"]) == "unknown"
+
+
+def test_never_seen_remote_worker_on_reachable_host_is_dropped(db):
+    """GMW-949 exactly: In Progress, host reachable, session absent, never
+    observed. It must surface despite having no last_seen."""
+    now = time.time()
+    db.execute(
+        "INSERT INTO missions (mission_id, created_at, updated_at) VALUES (?,?,?)",
+        ("GMW-949", now, now),
+    )
+    store.upsert_node(db, session="gms-sentinel-fresh", host="rentamac", mission="GMW-949")
+    found = store.dropped_missions(
+        db, live_sessions=[], linear_states={"GMW-949": "In Progress"}, reachable_hosts=["rentamac"]
+    )
+    assert [d["mission"] for d in found] == ["GMW-949"]
+    assert found[0]["last_seen"] is None
+
+
+def test_one_unreachable_worker_disqualifies_the_whole_mission(db):
+    """We cannot say nobody is working a mission when one of its workers was
+    on a host we could not reach."""
+    now = time.time()
+    db.execute(
+        "INSERT INTO missions (mission_id, created_at, updated_at) VALUES (?,?,?)",
+        ("M", now, now),
+    )
+    store.upsert_node(db, session="seen-gone", mission="M", last_seen=now - 3 * 86400)
+    store.upsert_node(db, session="far", host="unreachable-box", mission="M")
+    assert store.dropped_missions(db, [], {"M": "In Progress"}, reachable_hosts=[]) == []
+
+
 def test_an_unreachable_worker_never_produces_a_dropped_report(db):
     """The reaping failure in mission form: a live remote worker we could not
     see must not be reported as dropped work."""

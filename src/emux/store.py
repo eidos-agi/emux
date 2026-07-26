@@ -274,6 +274,28 @@ def liveness(
     return "idle" if (now - last_seen) <= IDLE_WINDOW_SECONDS else "archived"
 
 
+def observed_not_live(
+    node: dict[str, Any] | sqlite3.Row,
+    live_sessions: Iterable[str],
+    reachable_hosts: Iterable[str] | None = None,
+) -> bool:
+    """Did we LOOK, and find no live worker?
+
+    Separate from `liveness()` on purpose. Liveness answers "how stale is this",
+    which needs a date; this answers "is anything running", which does not. A
+    node on a reachable host, absent from that host's session list, is OBSERVED
+    not-live even when we have no idea when it last ran — and that is the fact
+    dropped-work detection actually needs.
+
+    Returns False whenever we could not look, so unreachable never implies gone.
+    """
+    host = (node["host"] if isinstance(node, sqlite3.Row) else node.get("host")) or "local"
+    session = node["session"] if isinstance(node, sqlite3.Row) else node.get("session")
+    if host != "local" and host not in set(reachable_hosts or ()):
+        return False  # could not look
+    return session not in set(live_sessions)
+
+
 def dropped(state: str, linear_state: str | None) -> bool:
     """Dropped work: no live worker, but Linear still says In Progress.
 
@@ -282,6 +304,10 @@ def dropped(state: str, linear_state: str | None) -> bool:
     """
     if state not in ("idle", "archived"):
         return False
+    return is_in_progress(linear_state)
+
+
+def is_in_progress(linear_state: str | None) -> bool:
     return (linear_state or "").strip().lower() in ("in progress", "started")
 
 
@@ -449,6 +475,44 @@ def probe_tmux(conn: sqlite3.Connection, live_sessions: Iterable[str], host: str
     return n
 
 
+def probe_hosts(
+    conn: sqlite3.Connection, run_tmux: Any = None, timeout: int = 20
+) -> tuple[set[str], list[str]]:
+    """Ask every remote host in the store for its live sessions.
+
+    Returns (reachable_hosts, errors). This is the probe that makes remote
+    dropped-work detectable at all: without it every remote node is `unknown`
+    forever, which is correct but useless. Reaching the host is what converts
+    "we cannot say" into "we looked, and nothing is running there".
+
+    A host that fails to answer is simply absent from the returned set — it is
+    never recorded as evidence of anything, because a failed ssh says nothing
+    about the worker.
+    """
+    if run_tmux is None:  # imported lazily: server imports store-free
+        from .server import _run_tmux as run_tmux
+
+    reachable: set[str] = set()
+    errors: list[str] = []
+    hosts = [
+        r["host"] for r in conn.execute("SELECT DISTINCT host FROM nodes WHERE host != 'local'")
+    ]
+    for host in hosts:
+        try:
+            code, out, err = run_tmux(
+                ["list-sessions", "-F", "#{session_name}"], host=host, timeout=timeout
+            )
+        except Exception as e:  # noqa: BLE001 — an unreachable host is data, not a crash
+            errors.append(f"{host}: {type(e).__name__}")
+            continue
+        if code != 0:
+            errors.append(f"{host}: {(err or '').strip()[:80]}")
+            continue
+        reachable.add(host)
+        probe_tmux(conn, out.split(), host=host)
+    return reachable, errors
+
+
 def probe_transcripts(conn: sqlite3.Connection, projects_root: Path | str | None = None) -> int:
     """Stamp nodes from Claude Code transcript mtimes — the idle/archived source.
 
@@ -507,15 +571,16 @@ def probe_bossdb(conn: sqlite3.Connection, path: Path | str | None = None) -> in
             return []
 
     try:
+        # ONLY window_hints. `last_seen` there means "this window was seen".
+        #
+        # worker_checkpoints.updated_at is deliberately NOT used, though its
+        # `tty` values match our node_id exactly and it is tempting. It records
+        # when someone WROTE a checkpoint row, not when the worker was seen —
+        # a fact about the writer, not the worker. Using it stamped
+        # rentamac:gms-harvest-native as seen 35 minutes ago while rentamac's
+        # own tmux had no such session: precisely the asserted-not-observed
+        # error that made boss.db call a 26-hour-dead worker `active`.
         hints = query("SELECT needle, session_id, cwd, last_seen FROM window_hints")
-        # `tty` is the column name, but its VALUES are already a mix of
-        # `host:session` (rentamac:gms-harvest-native) and raw ttys
-        # (/dev/ttys009) — boss.db half-migrated to the right key without
-        # renaming the column. The host:session ones match our node_id
-        # exactly; the /dev/tty ones are the stale-key trap, so skip them.
-        checkpoints = query(
-            "SELECT tty, updated_at FROM worker_checkpoints WHERE tty NOT LIKE '/dev/%'"
-        )
     finally:
         src.close()
 
@@ -526,10 +591,6 @@ def probe_bossdb(conn: sqlite3.Connection, path: Path | str | None = None) -> in
             params,
         )
         return cur.rowcount
-
-    for c in checkpoints:
-        if c["updated_at"]:
-            n += observe("node_id=?", (c["updated_at"], c["tty"], c["updated_at"]))
 
     for h in hints:
         if not h["last_seen"]:
@@ -565,13 +626,15 @@ def dropped_missions(
     out = []
     for m in conn.execute("SELECT * FROM missions"):
         mission = m["mission_id"]
+        if not is_in_progress(linear_states.get(mission)):
+            continue
         nodes = conn.execute("SELECT * FROM nodes WHERE mission=?", (mission,)).fetchall()
         if not nodes:
             continue
-        states = [liveness(n, live, reachable_hosts) for n in nodes]
-        if "live" in states or "unknown" in states:
-            continue  # someone is working it, or we could not see
-        if not any(dropped(s, linear_states.get(mission)) for s in states):
+        # EVERY worker must have been looked at and found not-live. One worker
+        # we could not reach is enough to disqualify the mission: we cannot say
+        # nobody is working it when we could not see one of them.
+        if not all(observed_not_live(n, live, reachable_hosts) for n in nodes):
             continue
         out.append(
             {
@@ -580,6 +643,7 @@ def dropped_missions(
                 "workers": len(nodes),
                 "sessions": [n["session"] for n in nodes],
                 "last_seen": max((n["last_seen"] or 0) for n in nodes) or None,
+                "states": [liveness(n, live, reachable_hosts) for n in nodes],
             }
         )
     return out
