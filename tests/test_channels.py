@@ -30,7 +30,7 @@ def test_channel_and_learning_log_are_valid_okf_shape(tmp_path, monkeypatch):
     channels.append_note("rvs", "policy", "Linear owns recurrence.\n## not-a-date", "daniel")
 
     bundle = channels.CHANNEL_OKF_DIR / "rvs"
-    assert (bundle / "index.md").read_text().startswith('---\nokf_version: "0.1"\n---')
+    assert (bundle / "index.md").read_text().startswith('---\nokf_version: "0.2"\n---')
     assert (bundle / "channel.md").read_text().startswith("---\ntype: emux-channel\n")
     log = (bundle / "log.md").read_text()
     assert "Linear owns recurrence. ## not-a-date" in log
