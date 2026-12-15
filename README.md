@@ -82,7 +82,7 @@ emux channel suggest
 Raw chat stays in each session's durable log. Channel notes hold only compact
 decisions, outcomes, failures, policies, and facts; common financial identifiers
 are redacted before persistence. Every channel and subchannel also materializes
-as a conformant OKF v0.1 bundle at
+as a conformant OKF v0.2 bundle at
 `~/.config/emux/channel-okf/<channel>/`: `channel.md` is the contract and
 `log.md` is its learned history. Agents receive that bundle path with channel
 context; `emux channel refresh` backfills existing channels.

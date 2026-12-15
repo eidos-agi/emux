@@ -1,0 +1,80 @@
+asmp: "0.1"
+kind: service
+name: emux
+description: >
+  Eidos mux — agent session control plane. TUI picker for registered tmux
+  sessions, MCP for agent-driven send/capture plus autonomy ladder
+  (ask/navigate/goal), and a web daemon that monitors any session like a
+  chatbot. Product skins (amux/gmux/reevux/directrux) wrap this engine;
+  bare emux is the default unskinned product.
+version: 0.68.8
+created_by: agent://grok/software-engineer
+owner: eidos-agi
+section: tools
+
+runtime:
+  style: cli+daemon
+  entrypoint: emux
+  binary: ~/.local/bin/emux
+
+lifecycle:
+  launchd_label: com.eidos.emux-web
+  start: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.eidos.emux-web.plist
+  stop: launchctl bootout gui/$(id -u)/com.eidos.emux-web
+
+endpoints:
+  - protocol: http
+    host: 100.72.135.59
+    port: 8689
+    visibility: tailnet
+    path: /
+    note: legacy plain emux web on Tailscale IP (com.eidos.emux-web)
+  - protocol: cli
+    host: local
+    visibility: local
+    command: emux
+
+health:
+  method: http
+  target: http://100.72.135.59:8689/healthz
+  interval: 60s
+  page: http://100.72.135.59:8689/health
+  page_html: http://100.72.135.59:8689/health.html
+
+capabilities:
+  provides:
+    - agent.session.list
+    - agent.session.monitor
+    - agent.session.drive
+    - agent.session.spawn
+    - agent.chats.browse
+    - tmux.session.list
+    - tmux.session.attach
+    - fleet.control-room
+    - emux.engine
+    - emux.web
+    - emux.cli
+    - emux.mcp
+  requires:
+    - tmux
+  optional:
+    - claude
+    - grok
+
+infra:
+  repo: ~/repos-eidos-agi/emux
+  github: https://github.com/eidos-agi/emux
+  binary: ~/.local/bin/emux
+  config: ~/.config/emux/
+  install:
+    - uv tool install emux
+  verify:
+    - emux --version
+    - curl -sS http://100.72.135.59:8689/healthz
+
+display:
+  icon: terminal
+  label: emux
+  section: tools
+  critical: true
+  url: http://daniels-macbook-pro.tail0ffb4a.ts.net:8689

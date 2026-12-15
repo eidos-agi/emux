@@ -1,0 +1,14 @@
+id: "ns_35e64c0e05b7"
+project_id: "40d7aac0-0687-452e-a182-3ebd79c26e5d"
+goal: "Govern MISSIONS, not sessions: workers are ephemeral, the mission is durable, and depth keeps per-node cost flat as the tree grows."
+metric: "ungoverned_sessions"
+metric_kind: "count"
+charter_hash: "131724cd999046df"
+serves_parent: "root"
+stop_max_iters: null
+stop_zero_delta_n: 3
+signature: "founder-amend-2026-07-26-mission-is-the-unit"
+created_at: "2026-07-26T07:14:50.164157+00:00"
+closed_at: null
+outcome: null
+repo_path: "/Users/dshanklinbv/repos-eidos-agi/emux"

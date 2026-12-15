@@ -1,0 +1,33 @@
+# Example permanent-seat profile (HOSTKEY / e1 kai dogfood)
+# Procedure: docs/handoff-procedure.md · ADR 0002
+
+version: 1
+plane: hostkey-e1
+
+seats:
+  - name: hostkey-kai
+    role: chat
+    tmux_session: hostkey-kai
+    cwd: /home/eidos/.local/share/fleet-bootstrap/seats/hostkey-kai
+    runtime: grok
+    rules: /home/eidos/.local/share/fleet-bootstrap/seats/hostkey-kai/rules.md
+    # Slack bridge targets this session only
+    consumers:
+      - kai-events-bridge
+    do_not_kill:
+      - hostkey-kai-handoff
+    linear: null  # product: EID-1106 seat done; bridge EID-1114
+
+  - name: hostkey-kai-handoff
+    role: build
+    tmux_session: hostkey-kai-handoff
+    cwd: /home/eidos/repos/kai
+    runtime: grok
+    rules: /home/eidos/.local/share/fleet-bootstrap/seats/hostkey-kai-handoff/rules.md
+    consumers:
+      - emux-operator
+      - laptop-manager
+    do_not_kill:
+      - hostkey-kai
+    linear: EID-1146
+    evolves_to: hostkey-kai-build

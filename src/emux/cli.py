@@ -1,11 +1,12 @@
 """emux CLI dispatcher.
 
-  emux              → TUI picker (registered + live tmux sessions)
-  emux new          → new mission: chat → confirm spec → spawn (same as 'n' in the TUI)
+  emux              → open the web daemon in a browser (starts it if needed)
+  emux new          → new mission: chat → confirm spec → spawn
   emux mcp          → start the MCP server
   emux web          → start the web daemon (chat-style session monitor)
   emux register …   → CLI register
   emux ls           → list registered + live sessions
+  emux seats …      → permanent seat status/prove (handoff procedure)
   emux send …        → send keys to a registered/live session
   emux interrupt …   → send C-c to a registered/live session
   emux capture …     → capture a registered/live session
@@ -13,10 +14,10 @@
   emux head …        → open a real terminal head for a session
   emux --version    → print version
 
-The TUI is a Textual picker. It shows registered live sessions, registered
-stale sessions, live-but-unregistered sessions, and registration actions. On
-selection, exec `tmux attach -t <session>` so the user lands in the actual
-tmux session — no further emux mediation.
+Bare `emux` probes the web daemon on 127.0.0.1:8689. If it answers, we just
+open a browser at it; otherwise we start it in the foreground with the browser
+opening on boot. The page lists every live/registered session; clicking one
+opens it in the same daemon.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -362,55 +364,22 @@ def cmd_new_mission() -> int:
     return 0
 
 
-def cmd_picker() -> int:
-    """Run the textual TUI picker, then dispatch the user's selection."""
-    if _resolve_tmux() is None:
-        print("emux: tmux not found on PATH.", file=sys.stderr)
-        print(
-            "       install with `brew install tmux` (macOS) or `apt install tmux` (Debian).",
-            file=sys.stderr,
-        )
-        return 2
+def cmd_open_web() -> int:
+    """Bare `emux` → open the web daemon in a browser, starting it if needed."""
+    from .web import DEFAULT_HOST, DEFAULT_PORT, run_web
 
-    from .tui import run_tui
+    url = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    try:
+        with urllib.request.urlopen(f"{url}/healthz", timeout=1):
+            pass
+    except Exception:  # noqa: BLE001 — any failure means "not running", so start it
+        return run_web(open_browser=True)
 
-    result = run_tui()
-    if result is None:
-        # User quit, or there was nothing to pick.
-        return 0
+    import webbrowser
 
-    action = result["action"]
-    if action == "attach":
-        _attach_to_session(result["session"])
-        return 0  # not reached; execv replaces us
-    if action == "register_then_attach":
-        reg = _interactive_register(default_name=result["default_session"])
-        if reg is None:
-            return 0
-        _attach_to_session(reg[1])
-        return 0
-    if action == "register_new":
-        reg = _interactive_register()
-        if reg is None:
-            return 0
-        prompt = f"\n  attach to '{reg[1]}' now? [Y/n]: "
-        attach = input(prompt).strip().lower()
-        if attach in {"", "y"}:
-            _attach_to_session(reg[1])
-        return 0
-    if action == "new_mission":
-        return cmd_new_mission()
-    if action == "unregister":
-        registry = _load_registry()
-        if result["name"] in registry:
-            removed = registry.pop(result["name"])
-            _save_registry(registry)
-            print(f"\n  unregistered '{result['name']}' (was → {removed['session']}).")
-        return 0
-
-    print(f"emux: unknown TUI result action: {action!r}", file=sys.stderr)
-    return 1
-
+    print(f"emux web daemon already running → {url}")
+    webbrowser.open(url)
+    return 0
 
 def cmd_ls() -> int:
     """Print registered + live sessions to stdout. Non-interactive; CI-friendly."""
@@ -691,6 +660,32 @@ def cmd_watch(args: argparse.Namespace) -> int:
             time.sleep(args.interval)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
+
+
+def cmd_seats(args: argparse.Namespace) -> int:
+    """Permanent seat status/prove — handoff procedure (ADR 0002)."""
+    from . import seats as seat_mod
+
+    profile_path = getattr(args, "profile", None)
+    try:
+        profile = seat_mod.load_profile(profile_path)
+    except FileNotFoundError as e:
+        print(f"emux seats: {e}", file=sys.stderr)
+        return 2
+    if args.seats_cmd == "status":
+        rows = seat_mod.seat_status_rows(profile)
+        print(seat_mod.format_status(rows, plane=profile.get("plane")))
+        # non-zero if any stale or missing live when profile declared seats
+        if any(r["stale"] or not r["live"] for r in rows):
+            return 1
+        return 0
+    if args.seats_cmd == "prove":
+        ok, logs = seat_mod.prove_seats(profile)
+        for line in logs:
+            print(line)
+        return 0 if ok else 1
+    print("emux seats: unknown subcommand", file=sys.stderr)
+    return 2
 
 
 def cmd_register(args: argparse.Namespace) -> int:
@@ -1318,6 +1313,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("ls", help="print registered + live sessions (non-interactive)")
 
+    p_seats = sub.add_parser(
+        "seats",
+        help="permanent seat status/prove (handoff procedure; does not spawn/kill)",
+    )
+    seats_sub = p_seats.add_subparsers(dest="seats_cmd", required=True)
+    p_seats_status = seats_sub.add_parser("status", help="profile seats vs live/registered")
+    p_seats_status.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="seat profile YAML (default: ~/.config/emux/seats.yaml or registry tags)",
+    )
+    p_seats_prove = seats_sub.add_parser("prove", help="capture each live profiled seat")
+    p_seats_prove.add_argument("--profile", type=Path, default=None)
+
     p_ask = sub.add_parser(
         "ask",
         help="send a prompt to an AI in a tmux session, wait for it to settle, print the reply",
@@ -1673,8 +1683,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd is None:
-        # Bare `emux` → TUI picker.
-        return cmd_picker()
+        # Bare `emux` → open the web UI.
+        return cmd_open_web()
     if args.cmd == "mcp":
         run_mcp_server()
         return 0
@@ -1692,6 +1702,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_new_mission()
     if args.cmd == "ls":
         return cmd_ls()
+    if args.cmd == "seats":
+        return cmd_seats(args)
     if args.cmd == "ask":
         return cmd_ask(args)
     if args.cmd == "navigate":

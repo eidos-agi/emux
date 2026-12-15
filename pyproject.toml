@@ -24,7 +24,6 @@ classifiers = [
 ]
 dependencies = [
     "mcp>=1.2.0",
-    "textual>=0.40.0",
 ]
 
 [project.optional-dependencies]

@@ -61,16 +61,25 @@ def _save_channels(channels: dict[str, dict[str, Any]]) -> None:
 
 
 def _write_okf(channel: str, spec: dict[str, Any]) -> Path:
-    """Materialize one channel as the smallest useful OKF v0.1 bundle."""
+    """Materialize one channel as the smallest useful OKF v0.2 bundle.
+
+    v0.2 renamed two v0.1 conventions: `timestamp` -> `generated: {by, at}` and
+    the `# Citations` body section -> `sources` frontmatter. emux is a WRITER, so
+    it emits the new form; readers still accept the old one (v0.2 mandates that
+    fallback), which is why previously-generated bundles need no migration.
+    `generated.by` uses the v0.2 actor convention `producer/version` — these
+    files are machine-authored, and saying so is the point of the field.
+    """
     bundle = CHANNEL_OKF_DIR / _slug(channel)
     bundle.mkdir(parents=True, exist_ok=True)
     title = channel.replace("-", " ").title()
     created = dt.datetime.fromtimestamp(spec["created_at"], dt.UTC).isoformat()
+    generated_at = dt.datetime.now(dt.UTC).isoformat()
     parent = spec.get("parent") or "none"
     matchers = ", ".join(spec.get("matchers") or []) or "none"
     tags = json.dumps(["emux", "channel", f"tier-{spec['tier']}"])
     (bundle / "index.md").write_text(
-        '---\nokf_version: "0.1"\n---\n\n'
+        '---\nokf_version: "0.2"\n---\n\n'
         f"# {title} Channel\n\n{spec.get('description') or ''}\n\n"
         "## Concepts\n\n* [Channel contract](channel.md)\n"
         "* [Learning log](log.md)\n"
@@ -82,7 +91,10 @@ def _write_okf(channel: str, spec: dict[str, Any]) -> Path:
         f"description: {json.dumps(spec.get('description') or '')}\n"
         f"resource: {json.dumps('emux://channel/' + channel)}\n"
         f"tags: {tags}\n"
-        f"timestamp: {json.dumps(created)}\n"
+        "generated:\n"
+        "  by: emux/okf-writer\n"
+        f"  at: {json.dumps(generated_at)}\n"
+        f"created_at: {json.dumps(created)}\n"
         f"emux_tier: {spec['tier']}\n"
         f"emux_parent: {json.dumps(parent)}\n"
         "---\n\n"
@@ -297,7 +309,7 @@ def session_context(name: str, registry: dict[str, dict[str, Any]]) -> str:
     for channel in names:
         spec = definitions[channel]
         lines.append(f"- T{spec['tier']} {channel}: {spec.get('description') or ''}")
-        lines.append(f"  OKF v0.1: {CHANNEL_OKF_DIR / channel / 'index.md'}")
+        lines.append(f"  OKF v0.2: {CHANNEL_OKF_DIR / channel / 'index.md'}")
         for note in _notes(channel, limit=4):
             source = f" [{note['source']}]" if note.get("source") else ""
             lines.append(f"  {note['kind']}{source}: {note['text']}")

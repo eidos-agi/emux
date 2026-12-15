@@ -1,0 +1,60 @@
+{
+  "blocker_records": [],
+  "blockers": [],
+  "created_at": "2026-07-18T00:46:39.436728+00:00",
+  "gate_summary": [],
+  "goal": "ship emux into the eidos store",
+  "learning_prompts": [
+    "What broke or slowed this release?",
+    "What proof was missing until late?",
+    "Which gate should become automatic next time?",
+    "Which human approval should remain explicit?"
+  ],
+  "next_actions": [
+    "route lessons to learning-forge",
+    "watch rollback and support signals"
+  ],
+  "notes": "shipr store: copied files + added store manifest entry",
+  "product_id": "emux",
+  "proofs": [
+    "test -d /private/tmp/eidos-marketplace-emux-v067.FF3lIM/plugins/emux",
+    "grep -q '\"emux\"' /private/tmp/eidos-marketplace-emux-v067.FF3lIM/.claude-plugin/marketplace.json"
+  ],
+  "release_model_snapshot": {
+    "approval_gates": [
+      "credentials",
+      "payments",
+      "production mutations",
+      "public publish/tag",
+      "customer/outbound messaging"
+    ],
+    "artifact_types": [
+      "docs",
+      "eidos-plugin",
+      "python-package"
+    ],
+    "distribution_channels": [
+      "Eidos AGI marketplace",
+      "PyPI or uvx"
+    ],
+    "forge_stack": [
+      "forge-forge",
+      "ship-forge",
+      "security-forge",
+      "learning-forge",
+      "loss-forge"
+    ],
+    "proof_commands": [
+      "python -m pytest -q",
+      "python -m ruff check .",
+      "python -m ruff format --check .",
+      "python tools/marketplace_publish.py check <plugin> --source <source-repo>",
+      "codex plugin list --marketplace eidos-agi",
+      "codex plugin add <plugin>@eidos-agi",
+      "verify README, changelog, and release notes match artifact version"
+    ]
+  },
+  "schema_version": 1,
+  "source": null,
+  "status": "shipped"
+}

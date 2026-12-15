@@ -1,0 +1,10 @@
+{
+  "from_hash": "131724cd999046df",
+  "kind": "clarify",
+  "north_star_id": "ns_35e64c0e05b7",
+  "pending_id": "am_1b38b77269",
+  "proposed_at": "2026-07-27T01:27:08.953463+00:00",
+  "reason": "Every case was English prose. cases.py runs them with subprocess shell=True, so all ten exit 127 and report BROKEN \u2014 telos's own words: a prose case is permanently red and looks exactly like a case that is honestly failing. The charter passed validation, read as rigorous, and verified nothing. Verified after the rewrite: 0 BROKEN, 5 green, 5 red, each red mapping to known open work (EID-1033 four states, EID-1046 the store, EID-1029 auth committed but not deployed). The two claims that cannot be tested safely on live sessions run against Fraude mocks, and each was proven falsifiable against a build with the defect deliberately introduced \u2014 green on the real tool, red on the broken one. A case never seen red is VACUOUS and worth nothing.",
+  "to_hash": "91f51942d516c876",
+  "what": "Replace all ten prose `case:` fields with executable commands. No claim text changes."
+}

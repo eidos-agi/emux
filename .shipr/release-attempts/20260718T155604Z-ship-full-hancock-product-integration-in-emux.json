@@ -1,0 +1,59 @@
+{
+  "blocker_records": [],
+  "blockers": [],
+  "created_at": "2026-07-18T15:56:04.465622+00:00",
+  "gate_summary": [],
+  "goal": "Ship full Hancock product integration in emux",
+  "learning_prompts": [
+    "What broke or slowed this release?",
+    "What proof was missing until late?",
+    "Which gate should become automatic next time?",
+    "Which human approval should remain explicit?"
+  ],
+  "next_actions": [
+    "route lessons to learning-forge",
+    "watch rollback and support signals"
+  ],
+  "notes": "Pinned complete Hancock 44791e7; documented product surfaces and WCS policy seam; pushed emux a63f872.",
+  "product_id": "emux",
+  "proofs": [
+    "Hancock Go/TypeScript/Swift proofs passed; emux 224 tests passed; submodule pin matches eidos-agi/hancock main."
+  ],
+  "release_model_snapshot": {
+    "approval_gates": [
+      "credentials",
+      "payments",
+      "production mutations",
+      "public publish/tag",
+      "customer/outbound messaging"
+    ],
+    "artifact_types": [
+      "docs",
+      "eidos-plugin",
+      "python-package"
+    ],
+    "distribution_channels": [
+      "Eidos AGI marketplace",
+      "PyPI or uvx"
+    ],
+    "forge_stack": [
+      "forge-forge",
+      "ship-forge",
+      "security-forge",
+      "learning-forge",
+      "loss-forge"
+    ],
+    "proof_commands": [
+      "python -m pytest -q",
+      "python -m ruff check .",
+      "python -m ruff format --check .",
+      "python tools/marketplace_publish.py check <plugin> --source <source-repo>",
+      "codex plugin list --marketplace eidos-agi",
+      "codex plugin add <plugin>@eidos-agi",
+      "verify README, changelog, and release notes match artifact version"
+    ]
+  },
+  "schema_version": 1,
+  "source": null,
+  "status": "shipped"
+}

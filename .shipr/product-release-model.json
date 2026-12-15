@@ -1,0 +1,57 @@
+{
+  "approval_gates": [
+    "credentials",
+    "payments",
+    "production mutations",
+    "public publish/tag",
+    "customer/outbound messaging"
+  ],
+  "artifact_types": [
+    "docs",
+    "eidos-plugin",
+    "plugin-marketplace",
+    "python-package"
+  ],
+  "description": "Eidos ship local proof gate for emux.",
+  "distribution_channels": [
+    "Codex/Claude plugin marketplace",
+    "Eidos AGI marketplace",
+    "PyPI or uvx"
+  ],
+  "forge_stack": [
+    "forge-forge",
+    "ship-forge",
+    "security-forge",
+    "learning-forge",
+    "loss-forge"
+  ],
+  "learning_questions": [
+    "What broke or slowed this release?",
+    "What proof was missing until late?",
+    "Which gate should become automatic next time?",
+    "Which human approval should remain explicit?"
+  ],
+  "memory_paths": {
+    "attempts_dir": ".shipr/release-attempts",
+    "model": ".shipr/product-release-model.json"
+  },
+  "product_id": "emux",
+  "project_root": "/Users/dshanklinbv/repos-eidos-agi/emux",
+  "proof_commands": [
+    "python -m pytest -q",
+    "python -m ruff check .",
+    "python -m ruff format --check .",
+    "python tools/marketplace_publish.py check <plugin> --source <source-repo>",
+    "codex plugin list --marketplace eidos-agi",
+    "codex plugin add <plugin>@eidos-agi",
+    "python -m pytest tests/test_marketplace_publish.py -q",
+    "verify README, changelog, and release notes match artifact version"
+  ],
+  "rollback_paths": [
+    "bump patch version and release a fixed package; yank only for severe package faults",
+    "remove or pin marketplace entry, then refresh plugin cache",
+    "revert marketplace entry and published bundle"
+  ],
+  "schema_version": 1,
+  "updated_at": "2026-07-18T15:56:24.512055+00:00"
+}

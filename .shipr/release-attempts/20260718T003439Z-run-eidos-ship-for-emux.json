@@ -1,0 +1,58 @@
+{
+  "blocker_records": [],
+  "blockers": [],
+  "created_at": "2026-07-18T00:34:39.302703+00:00",
+  "gate_summary": [],
+  "goal": "Run eidos ship for emux",
+  "learning_prompts": [
+    "What broke or slowed this release?",
+    "What proof was missing until late?",
+    "Which gate should become automatic next time?",
+    "Which human approval should remain explicit?"
+  ],
+  "next_actions": [
+    "clear the blocker, then rerun proof commands"
+  ],
+  "notes": "Blocked gates: git-clean-pushed, agentic-first-doctrine, felix-plugin-doctor",
+  "product_id": "emux",
+  "proofs": [
+    "uv run --extra dev python -m pytest -q -p no:cacheprovider; uv build; uvx twine check dist/*; /var/folders/x_/j3nb_xdn5pq2845d4xsd_rn80000gn/T/eidos-ship-wheel-1j26q4y2/bin/python -m pip install --no-cache-dir --quiet /Users/dshanklinbv/repos-eidos-agi/emux/dist/emux-0.67.0-py3-none-any.whl && /var/folders/x_/j3nb_xdn5pq2845d4xsd_rn80000gn/T/eidos-ship-wheel-1j26q4y2/bin/python -c <metadata/runtime version check>; emux --help; python3 /Users/dshanklinbv/.codex/skills/.system/plugin-creator/scripts/validate_plugin.py /Users/dshanklinbv/repos-eidos-agi/emux; felix plugin doctor /Users/dshanklinbv/repos-eidos-agi/emux; shipr model --project /Users/dshanklinbv/repos-eidos-agi/emux --description Eidos ship local proof gate for emux. --write --json; shipr frontier --project /Users/dshanklinbv/repos-eidos-agi/emux --json"
+  ],
+  "release_model_snapshot": {
+    "approval_gates": [
+      "credentials",
+      "payments",
+      "production mutations",
+      "public publish/tag",
+      "customer/outbound messaging"
+    ],
+    "artifact_types": [
+      "docs",
+      "eidos-plugin",
+      "python-package"
+    ],
+    "distribution_channels": [
+      "Eidos AGI marketplace",
+      "PyPI or uvx"
+    ],
+    "forge_stack": [
+      "forge-forge",
+      "ship-forge",
+      "security-forge",
+      "learning-forge",
+      "loss-forge"
+    ],
+    "proof_commands": [
+      "python -m pytest -q",
+      "python -m ruff check .",
+      "python -m ruff format --check .",
+      "python tools/marketplace_publish.py check <plugin> --source <source-repo>",
+      "codex plugin list --marketplace eidos-agi",
+      "codex plugin add <plugin>@eidos-agi",
+      "verify README, changelog, and release notes match artifact version"
+    ]
+  },
+  "schema_version": 1,
+  "source": null,
+  "status": "blocked"
+}

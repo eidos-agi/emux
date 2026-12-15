@@ -344,45 +344,30 @@ def test_send_by_registry_name_unknown_returns_error(tmp_path, monkeypatch):
     assert result["error"] == "not_registered"
 
 
-def test_build_groups_orders_registered_live_stale_unregistered(monkeypatch):
-    from emux import tui
+def test_cmd_open_web_starts_daemon_when_down(monkeypatch):
+    from emux import cli
 
-    registry = {
-        "old-live": {
-            "session": "tmux-live-old",
-            "description": "older live",
-            "tags": ["old"],
-            "registered_at": 100,
-        },
-        "new-live": {
-            "session": "tmux-live-new",
-            "description": "newer live",
-            "tags": ["new"],
-            "registered_at": 200,
-        },
-        "gone": {
-            "session": "tmux-gone",
-            "description": "missing session",
-            "tags": ["stale"],
-            "registered_at": 300,
-        },
-    }
-    live = [
-        {"name": "tmux-live-old", "windows": 1, "created_unix": 10, "attached": False},
-        {"name": "tmux-live-new", "windows": 2, "created_unix": 20, "attached": True},
-        {"name": "scratch", "windows": 1, "created_unix": 30, "attached": False},
-    ]
-    monkeypatch.setattr(tui, "_load_registry", lambda: registry)
-    monkeypatch.setattr(tui, "_live_sessions", lambda: live)
+    monkeypatch.setattr(cli.urllib.request, "urlopen",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("refused")))
+    started = []
+    monkeypatch.setattr("emux.web.run_web", lambda **kw: started.append(kw) or 0)
+    assert cli.cmd_open_web() == 0
+    assert started == [{"open_browser": True}]
 
-    groups = tui._build_groups()
 
-    assert [item["name"] for item in groups["registered_live"]] == ["new-live", "old-live"]
-    assert groups["registered_live"][0]["is_stale"] is False
-    assert [item["name"] for item in groups["registered_stale"]] == ["gone"]
-    assert groups["registered_stale"][0]["is_stale"] is True
-    assert [item["session"] for item in groups["unregistered_live"]] == ["scratch"]
-    assert [item["kind"] for item in groups["actions"]] == ["new_mission", "register_new"]
+def test_cmd_open_web_just_opens_browser_when_up(monkeypatch):
+    import contextlib
+    import webbrowser
+
+    from emux import cli
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen",
+                        lambda *a, **k: contextlib.nullcontext())
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setattr("emux.web.run_web", lambda **kw: 1 / 0)
+    assert cli.cmd_open_web() == 0
+    assert opened == ["http://127.0.0.1:8689"]
 
 
 def test_tmux_sessions_marks_registered_stale(tmp_path, monkeypatch):

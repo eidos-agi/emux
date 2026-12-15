@@ -1,0 +1,63 @@
+{
+  "blocker_records": [],
+  "blockers": [],
+  "created_at": "2026-07-18T15:53:14.751924+00:00",
+  "gate_summary": [],
+  "goal": "Pin complete Hancock product in emux and document the WCS integration boundary",
+  "learning_prompts": [
+    "What broke or slowed this release?",
+    "What proof was missing until late?",
+    "Which gate should become automatic next time?",
+    "Which human approval should remain explicit?"
+  ],
+  "next_actions": [
+    "request explicit human approval for public publish/deploy if needed",
+    "record shipped or rolled_back after the irreversible step"
+  ],
+  "notes": "Uncommitted integration only; Hancock main 44791e7 pinned intact. WCS endpoint/user/group/project policy evaluation remains an explicit integration seam.",
+  "product_id": "emux",
+  "proofs": [
+    "git submodule status && git ls-remote https://github.com/eidos-agi/hancock.git refs/heads/main",
+    "cd integrations/hancock/cli && go test ./...",
+    "cd integrations/hancock && corepack pnpm install --frozen-lockfile && corepack pnpm test",
+    "cd integrations/hancock && swift test --package-path apps/mac-touchid-helper",
+    "uv run pytest -q"
+  ],
+  "release_model_snapshot": {
+    "approval_gates": [
+      "credentials",
+      "payments",
+      "production mutations",
+      "public publish/tag",
+      "customer/outbound messaging"
+    ],
+    "artifact_types": [
+      "docs",
+      "eidos-plugin",
+      "python-package"
+    ],
+    "distribution_channels": [
+      "Eidos AGI marketplace",
+      "PyPI or uvx"
+    ],
+    "forge_stack": [
+      "forge-forge",
+      "ship-forge",
+      "security-forge",
+      "learning-forge",
+      "loss-forge"
+    ],
+    "proof_commands": [
+      "python -m pytest -q",
+      "python -m ruff check .",
+      "python -m ruff format --check .",
+      "python tools/marketplace_publish.py check <plugin> --source <source-repo>",
+      "codex plugin list --marketplace eidos-agi",
+      "codex plugin add <plugin>@eidos-agi",
+      "verify README, changelog, and release notes match artifact version"
+    ]
+  },
+  "schema_version": 1,
+  "source": null,
+  "status": "ready"
+}
